@@ -1,5 +1,12 @@
 # AI Integration
 
+> **October 2026 update.** The design below is the February 2026 copilot. Since then:
+> - **One assistant, two surfaces, two lanes.** "Ask PlatoVue" is a drawer scoped to the current page and a full-workspace canvas. A quick lane makes one call on a fast model; a deep lane plans, answers and repairs once on the organization's chosen model.
+> - **The model points, the app plots.** Answers are typed blocks (metrics, table, chart, callout, links, markdown). Metric, table and chart blocks carry only fact-pack key paths; the app resolves the values and drops anything it cannot back. A number in prose needs a `[N]` citation the validator checks against the pack.
+> - **Claude connector.** An MCP server lets Claude read an organization's cached fact packs through OAuth consent, with scoped tools, saved views and filters.
+> - **Help answers.** The in-app help center sends only help-article text and the question, and cites the articles it used.
+> - **Model choice.** Model lists are read live from each provider; admins pick the quick and deep models.
+
 ## BYOK Multi-Provider Architecture
 
 The AI copilot uses a Bring Your Own Key (BYOK) model. Users supply their own API keys for any supported provider. The system never stores plaintext keys on the server. Full type definitions are in `../types/aiTypes.ts`.
@@ -8,12 +15,12 @@ The AI copilot uses a Bring Your Own Key (BYOK) model. Users supply their own AP
 
 | Provider | Models |
 |----------|--------|
-| OpenAI | GPT-4o, GPT-4 Turbo, etc. |
-| Anthropic | Claude 3.5 Sonnet, Claude 3 Opus, etc. |
-| Google Gemini | Gemini 1.5 Pro, Gemini 1.5 Flash |
+| OpenAI | Read live from the provider's model list |
+| Anthropic | Read live from the provider's model list |
+| Google Gemini | Read live from the provider's model list |
 | OpenAI-Compatible | Any endpoint matching the OpenAI API |
 
-Provider configuration is modeled by `AiProviderConfig` in `../types/aiTypes.ts`. Keys are held in memory only (`apiKey: string // In-memory only, never persisted`) unless the user explicitly opts into encrypted vault storage.
+Provider configuration is modeled by `AiProviderConfig` in `../types/aiTypes.ts`. Keys are held in the browser tab only unless the user chooses to save them, in which case they are stored encrypted on the server (see `SECURITY.md`).
 
 ## Request Flow
 

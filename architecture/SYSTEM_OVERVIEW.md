@@ -1,5 +1,12 @@
 # System Overview
 
+> **October 2026 update.** The sections below describe the February 2026 architecture. The main changes since:
+> - **Live ATS data.** Greenhouse syncs on a 10-minute pg_cron schedule through Edge Functions into Postgres; CSV/Excel import remains for other ATSs. The browser loads with keyset paging and an IndexedDB delta cache.
+> - **Workers.** Whole-dataset metric passes run in Web Workers (13 today); the main thread only arranges their results. `DashboardProvider` is now a composition of focused hooks (AI config, loading, metrics calculation, data lifecycle, event generation).
+> - **Enrichment.** One shared set of rules (stage entry from any event, recruiter credit, sourced credit, held interviews) runs in the browser, the Workers, the MCP server and the nightly benchmark job, with parity tests between them.
+> - **Server jobs.** Scheduled jobs build fact packs for the Claude connector, nightly anonymous benchmarks, and admin email notifications.
+> - **Pages.** 25 pages in four groups (Command Center reports, top-level views, Plan, Settings with 17 pages) plus a help center, instead of the 12 listed below.
+
 ## Tech Stack
 
 | Layer | Technology | Rationale |

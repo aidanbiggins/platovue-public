@@ -6,27 +6,38 @@ Built solo as a deep technical project. This repo contains the architecture, dom
 
 ## What It Does
 
-PlatoVue ingests CSV exports from any ATS (iCIMS, Greenhouse, Lever, etc.) and produces:
+PlatoVue connects to Greenhouse (a live sync every 10 minutes) or takes CSV/Excel exports from any ATS (iCIMS, Lever, Workday, etc.), and answers the questions a recruiting team asks every week:
 
-- **Executive Command Center** — KPI scorecards, on-track/off-track verdicts, attention items, and one-click exec briefs
-- **Recruiter Diagnostics** — funnel conversion, time-to-fill breakdowns, stage-level velocity, bottleneck detection
-- **Hiring Manager Friction Analysis** — quantifies the "Time Tax" that slow HM feedback imposes on pipeline speed
-- **Data Hygiene Scoring** — identifies zombie requisitions, ghost candidates, and stalled pipelines that inflate metrics
-- **Capacity Planning** — workload modeling, utilization scoring, and rebalancing recommendations
-- **AI Copilot ("So What?")** — BYOK-powered contextual analysis on every page, with structured evidence citations and deterministic fallback
+- **Command Center** — hires per week with expected hires from pending offers, average and trend lines, and a split by exempt status or job level; starts; the hiring runway; what needs attention now
+- **Open Req Status** — every open role's pipeline by stage, what each one needs next, and a page per role with scorecard votes
+- **Leader View** — open roles, pipeline and time to fill for a leader's org, shareable as a login-free link
+- **Interview Calendar** — every interview in a week, including interviews recorded only by a scorecard and never booked in the ATS
+- **People** — recruiter performance, weekly productivity against goals, hiring manager wait times and "Time Tax", interviewer load and owed scorecards, sourcer output (sourced vs referral vs inbound, with Juicebox outreach)
+- **Funnel diagnostics** — bottlenecks against response targets, velocity, quality, offers (including equity and sign-on terms), source mix
+- **Data Health** — zombie and stalled requisitions, ghost candidates, stage coverage, hygiene score, true time to fill
+- **Planning** — capacity from observed screen load, a rebalancer, forecasting, a hiring blueprint from your own history, what-if scenarios, and an on-track plan per role
+- **Ask PlatoVue** — an AI assistant on every page and a full-workspace canvas, with cited answers and a deterministic fallback when AI is off
+- **Claude connector** — connect Claude to your PlatoVue numbers through an MCP server with OAuth
+- **Help Center** — searchable guides to every page, setting and metric; with an AI key, ask in your own words and get an answer drawn only from the guides
+- **Benchmarks** — opt-in, anonymous cross-company comparisons built nightly from aggregates only
+
+Every number in the app opens the rows it was counted from, in one shared drawer.
 
 ## Technical Highlights
 
 | Area | Detail |
 |------|--------|
-| **Frontend** | React 18, TypeScript, Tailwind CSS, Radix UI primitives |
-| **State** | Context-based with memoized derived state; no Redux |
-| **Backend** | Supabase (Postgres + RLS + Edge Functions) |
-| **AI** | BYOK multi-provider (OpenAI, Anthropic, Google) via edge function proxy |
-| **Key Vault** | Zero-knowledge encryption (PBKDF2 + AES-GCM); server never sees plaintext keys |
-| **Data Pipeline** | CSV parser with 40+ column mappings, stage normalization, event stream generation |
-| **Testing** | 1,900+ assertions — invariant tests, contract tests, fixture-based factories |
-| **Mobile** | Responsive from 360px; 44px touch targets; collapsible sidebar navigation |
+| **Frontend** | React 18, TypeScript, Tailwind CSS, Radix UI primitives, Recharts |
+| **State** | Context composed from focused hooks; whole-dataset passes run in 13 Web Workers, the main thread only arranges results |
+| **Backend** | Supabase: Postgres with row-level security on every table, 117 migrations, 13 Edge Functions, pg_cron schedules |
+| **ATS sync** | Greenhouse Harvest API: scheduled delta syncs, interview bookings and scorecards, a daily deletion sweep, an hourly cancelled-booking sweep |
+| **AI** | Bring-your-own-key for OpenAI, Anthropic, Google Gemini and OpenAI-compatible providers, through an Edge Function proxy. Two lanes: a fast one and a deep one with a plan step |
+| **AI output** | The model points at values in a precomputed fact pack; the app draws them. Every number in prose carries a citation the validator checks against the pack |
+| **Key storage** | A key lives only in the browser tab, or is saved encrypted on the server (AES-GCM, master key held in function secrets) |
+| **Privacy** | Candidate PII is scrubbed before any AI call; candidate names sit behind a per-member permission in an encrypted store; data masking for screen sharing |
+| **Server jobs** | MCP server and nightly benchmark job on Vercel; email notifications through Resend |
+| **Testing** | 10,700+ Jest tests, plus CI audits for styling, legacy imports, routes, tenant isolation, and "every number opens its rows" |
+| **Mobile** | Responsive from 360px; 44px touch targets; bottom tab bar and phone card layouts for tables |
 
 ## Architecture
 
@@ -34,17 +45,25 @@ See [`architecture/SYSTEM_OVERVIEW.md`](architecture/SYSTEM_OVERVIEW.md) for the
 
 **Data Flow:**
 ```
-CSV Upload → Parser → Normalized Events → Metrics Engine → Dashboard Components
-                                        → HM Metrics Engine
-                                        → Req Health Service
-                                        → AI Fact Packs → Copilot
+Greenhouse (Harvest API) ──scheduled sync──▶ Supabase Postgres (RLS)
+CSV / Excel export ───────parser──────────▶        │
+                                                   ▼
+                       Browser: keyset-paged load + IndexedDB cache
+                                                   │
+                                                   ▼
+                        Enrichment (stage entry, credit, sourcing)
+                                                   │
+                         Metrics Workers ──▶ Dashboard pages + evidence drawer
+                                                   │
+                         Fact packs ──▶ Ask PlatoVue / Claude connector (MCP)
 ```
 
 **Key Design Decisions:**
-- **Data truth policy** — no fabricated timestamps. Missing data stays `null`, not `0` or today's date.
-- **Stage normalization** — maps 200+ raw ATS stage names to 10 canonical stages.
-- **Deterministic fallback** — AI copilot always produces output, even without an API key. Falls back to rule-based analysis.
-- **Structured AI output** — LLM responses are validated JSON with evidence citations traced back to source metrics.
+- **Data truth policy** — no fabricated timestamps. Missing data stays `null` and shows as "–", never `0` or today's date.
+- **Every number opens its rows** — each tile, bar, row and cell carries the ids it counted; a CI audit fails any number without them.
+- **One counting rule per concept** — held interviews, stage entry, recruiter credit and sourcing each have one shared rule, used by the app, the Workers, the MCP server and the benchmark job alike.
+- **Deterministic fallback** — every AI surface still answers without a key, from rule-based analysis of the same fact pack.
+- **Admin-owned definitions** — admins map ATS stages and interview steps to the funnel; the app asks them, in the app and by email, when a step is unmapped.
 
 ## Domain Model
 
@@ -52,8 +71,10 @@ The type system is in [`types/`](types/). Key entities:
 
 - **Requisition** — an open role with metadata (function, level, HM, recruiter, dates, SLA)
 - **Candidate** — a person in a pipeline, with stage history and disposition
-- **Event** — a timestamped stage transition (applied, screened, interviewed, offered, hired/rejected/withdrew)
-- **CanonicalStage** — `LEAD → APPLIED → SCREEN → HM_SCREEN → ONSITE → FINAL → OFFER → HIRED | REJECTED | WITHDRAWN`
+- **Event** — a timestamped stage transition, interview or scorecard (applied, screened, interviewed, offered, hired/rejected/withdrew)
+- **CanonicalStage** — `LEAD → APPLIED → SCREEN → HM_SCREEN → ONSITE → FINAL → OFFER → HIRED | REJECTED | WITHDREW`
+
+The files in `types/` and `interfaces/` are a February 2026 snapshot; the model has grown since (interview sittings, offers, outreach, benchmarks), as the changelog describes.
 
 ## Test Strategy
 
@@ -64,25 +85,30 @@ Three layers:
 2. **Contract tests** — UI components receive the exact props the service layer promises
 3. **Fixture-based factories** — realistic test data generators that produce valid entity graphs
 
+Plus drift tests that keep the app honest with itself: the help center's links and articles against the route table, server parity tests that prove the MCP server counts the same way the app does, and a tenant-isolation suite run against Postgres.
+
 ## Screenshots
 
-| Command Center | AI Copilot | Data Health |
-|:-:|:-:|:-:|
-| ![Command Center](screenshots/command-center.png) | ![AI Copilot](screenshots/ai-copilot.png) | ![Data Health](screenshots/data-health.png) |
+From demo data. No real candidate or company data is shown.
 
-| HM Friction | Capacity Planning | Mobile |
+| Command Center | Data Health | HM Friction |
 |:-:|:-:|:-:|
-| ![HM Friction](screenshots/hm-friction.png) | ![Capacity](screenshots/capacity-planning.png) | ![Mobile](screenshots/mobile-responsive.png) |
+| ![Command Center](screenshots/command-center.png) | ![Data Health](screenshots/data-health.png) | ![HM Friction](screenshots/hm-friction.png) |
+
+| Capacity Planning | Help Center | Mobile |
+|:-:|:-:|:-:|
+| ![Capacity](screenshots/capacity-planning.png) | ![Help Center](screenshots/help-center.png) | ![Mobile](screenshots/mobile-responsive.png) |
 
 ## Progress
 
-See [`CHANGELOG.md`](CHANGELOG.md) for weekly updates.
+See [`CHANGELOG.md`](CHANGELOG.md) for updates.
 
-**Current stats:**
-- 490+ source files
-- 92 test files
-- 12 dashboard pages
-- 32 type definition files
+**Current stats (October 2026):**
+- 1,000+ source files
+- 750 test files, 10,700+ tests
+- 25 dashboard pages and 17 settings pages
+- 117 database migrations, 13 Edge Functions
+- 1,200+ commits since the first public snapshot
 
 ## What's Not Here
 
@@ -97,9 +123,10 @@ The implementation code (components, services, hooks, tests) lives in a private 
 
 - React 18 + TypeScript
 - Tailwind CSS + Radix UI
-- Supabase (Postgres, Auth, Edge Functions, Storage)
+- Supabase (Postgres, Auth, Edge Functions, pg_cron)
+- Vercel (hosting, serverless functions)
 - date-fns, Recharts, Lucide icons
-- Jest + React Testing Library
+- Jest + React Testing Library, Playwright
 
 ---
 

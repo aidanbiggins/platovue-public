@@ -7,62 +7,38 @@ The system handles two categories of sensitive data:
 1. **Candidate PII** -- names, emails, and application details from ATS exports
 2. **AI provider API keys** -- user-supplied credentials for OpenAI, Anthropic, and Google
 
-The security architecture is designed around a zero-trust principle for API keys and a defense-in-depth approach for PII. The server never sees plaintext API keys in the vault flow, and candidate PII is scrubbed before it reaches any external service.
+The security architecture is designed around a zero-trust principle for API keys and a defense-in-depth approach for PII. API keys are kept in the browser tab or encrypted at rest on the server, and candidate PII is scrubbed before it reaches any external service.
 
-## Zero-Knowledge Key Vault
+## API Key Storage
 
-The BYOK system supports three key storage modes defined by the `AiKeyStorageMode` type in `../types/aiTypes.ts`:
+The BYOK system keeps a provider key in one of two places. The February 2026 snapshot of this document described a client-side passphrase vault; the shipped product uses the model below.
 
-| Mode | Behavior | Persistence | Recovery |
-|------|----------|-------------|----------|
-| `memory` | Key held in JavaScript runtime only | Cleared on page close/refresh | None needed |
-| `vault` | Key encrypted client-side, ciphertext stored in Supabase | Survives page close, works cross-device | Requires passphrase |
-| `persisted` | Key stored in database with org-scoped access control | Survives page close, shared across org | Org admin can rotate |
+| Mode | Behavior | Persistence |
+|------|----------|-------------|
+| Session only (default) | Key held in the browser tab's `sessionStorage` | Survives a reload of that tab; gone when the tab closes |
+| Saved | Key encrypted on the server and stored as ciphertext | Survives across sessions and devices; saved for the user only, or shared with the whole organization by an admin |
 
-### Vault Encryption Flow
-
-The vault mode uses a zero-knowledge design where the server stores only ciphertext:
+### Saved-key encryption
 
 ```
-  User enters passphrase
+  User saves a key in Settings › AI assistance
          |
          v
-  PBKDF2 key derivation (100K+ iterations, random salt)
+  ai-vault-crypto Edge Function
          |
          v
-  256-bit AES-GCM encryption key
+  AES-GCM encryption with a master key held only in function secrets
          |
-         +---> Encrypt API key --> Store ciphertext + salt + IV in Supabase
+         +---> Store {ciphertext, iv, version} in Postgres (RLS: owner or org)
          |
-         +---> Key held in memory for session duration
-         |
-  On page close: encryption key cleared from memory
-  On next visit: user re-enters passphrase to derive same key
+  On use: the LLM proxy decrypts in its runtime memory for that one request
 ```
 
 **Key properties:**
-- The passphrase is never transmitted to the server
-- The passphrase is never stored (no recovery mechanism exists)
-- The server stores `{ciphertext, salt, iv}` -- without the passphrase, these are useless
-- Each encryption operation uses a unique IV (initialization vector), preventing ciphertext reuse analysis
-- PBKDF2 iteration count makes brute-force passphrase guessing computationally expensive
-
-The vault state is tracked by `AiVaultState` (see `../types/aiTypes.ts`):
-
-```typescript
-interface AiVaultState {
-  storageMode: AiKeyStorageMode;
-  hasVaultEntries: boolean;
-  isUnlocked: boolean;
-  storedProviders: AiProvider[];
-  isLoading: boolean;
-  error: string | null;
-}
-```
-
-### Memory-Only Mode
-
-For users who prefer maximum transience, the `memory` mode stores the API key only in the React component state. The key exists solely in the browser's JavaScript heap and is garbage-collected when the tab closes. No ciphertext is persisted anywhere.
+- The master key never reaches the browser and is not stored in the database
+- Each encryption uses a unique IV; a version field allows key rotation
+- Decrypted keys exist only in a function's memory for the duration of a request
+- Row-level security limits each stored key to its owner, or to the organization when shared
 
 ## PII Protection
 
@@ -139,7 +115,7 @@ The Supabase Edge Function acts as a secure proxy between the client and AI prov
 - **JWT validation** -- every request must include a valid Supabase JWT. Anonymous or expired tokens are rejected.
 - **API keys are transient** -- the edge function receives the API key in the request body, uses it for the provider call, and discards it. Keys are not logged, cached, or persisted.
 - **CORS protection** -- the edge function sets CORS headers to restrict which origins can call it.
-- **No key storage on server** -- in memory and vault modes, the server never holds plaintext keys. In persisted mode, keys are stored encrypted in the database and decrypted only in the edge function's runtime memory for the duration of a single request.
+- **No plaintext keys at rest** -- a session-only key never leaves the browser except inside a request to the proxy. A saved key is stored encrypted and decrypted only in an Edge Function's runtime memory for the duration of a single request.
 
 ## Auth Flow
 
@@ -173,4 +149,4 @@ Session tokens are refreshed automatically by the Supabase client SDK. On token 
 | **Transport** | HTTPS enforced; CORS on edge functions; JWT on every request |
 | **Edge Function** | JWT validation; API key transience; no logging of secrets |
 | **Database** | RLS policies enforce org isolation; service role keys never exposed to client |
-| **Vault** | Zero-knowledge encryption; PBKDF2 + AES-GCM; no server-side passphrase storage |
+| **Key storage** | Session-only by default; saved keys AES-GCM encrypted with a master key held in function secrets |
